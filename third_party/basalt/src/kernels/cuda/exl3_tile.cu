@@ -349,6 +349,26 @@ __global__ void __launch_bounds__(kThreads, 1) pipelined_product(Product p, cons
     if constexpr (Up) if (p.timing) clock.finish(p.timing, count);
 }
 
+// Each CTA branches once on its own immutable segment. No rounding of
+// the actual row count, no cross-CTA communication or shared output rows.
+template<int Rows>
+__device__ __forceinline__ void wave_segment(const Product& p, Segment s, float* sm) {
+    auto* act = reinterpret_cast<__half*>(sm + (pipeline_bytes<Rows> - Rows * kHalf * sizeof(__half)) / sizeof(float));
+    Consumer<Rows, false> product{reinterpret_cast<const __half*>(p.hidden), act, p.tok, s.start, s.count, {}};
+    pipeline_loop<true>(product, matrix<false>(p, s.expert), sm, blockIdx.x);
+    store_product(product, p, blockIdx.x, s.start, s.count);
+}
+
+__global__ void __launch_bounds__(kThreads, 1) wave_down(Product p, const __grid_constant__ Bucket bucket) {
+    extern __shared__ __align__(16) float sm[];
+    const Segment s = bucket.segments[blockIdx.y];
+    if (s.count <= 64) wave_segment<64>(p, s, sm);
+    else if (s.count <= 128) wave_segment<128>(p, s, sm);
+    else if (s.count <= 192) wave_segment<192>(p, s, sm);
+    else if (s.count <= 256) wave_segment<256>(p, s, sm);
+    else wave_segment<320>(p, s, sm);
+}
+
 template<int Rows, bool Up>
 __global__ void __launch_bounds__(kThreads, 1) tile_product(Product p) {
     const int expert = blockIdx.y, ob = blockIdx.x;
@@ -418,6 +438,23 @@ void dispatch(const Product& p, const Schedule& schedule, cudaStream_t st) {
     if constexpr (Rows < kMax) dispatch<Rows + kBucketRows, Up, Swizzle>(p, schedule, st);
 }
 
+template<int Rows = kBucketRows>
+void launch_down(const Product& p, const Bucket& page, unsigned mask, cudaStream_t st) {
+    const dim3 grid(768 / kWidth, page.size);
+    if (mask == (1u << (Rows / kBucketRows - 1))) {
+        pipelined_product<Rows, false, true><<<grid, kThreads, pipeline_bytes<Rows>, st>>>(p, page);
+        check("EXL3 swizzled down");
+        if (exl3_core::observe)
+            exl3_core::observe(reinterpret_cast<const void*>(pipelined_product<Rows, false, true>),
+                               true, false, 0, Rows, pipeline_bytes<Rows>);
+    } else if (mask < (1u << (Rows / kBucketRows))) {
+        wave_down<<<grid, kThreads, pipeline_bytes<Rows>, st>>>(p, page);
+        check("EXL3 mixed down");
+        if (observe_wave)
+            observe_wave(reinterpret_cast<const void*>(wave_down), page, grid.x, kThreads, pipeline_bytes<Rows>);
+    } else if constexpr (Rows < kMax) launch_down<Rows + kBucketRows>(p, page, mask, st);
+}
+
 template<class Kernel>
 Resources query(Kernel fn, int shared) {
     int device, threads, active;
@@ -442,7 +479,14 @@ Resources describe(bool pipeline, int count) {
 }  // namespace
 
 bool pipeline_ready() { return pipeline_available<kBucketRows, false>(); }
-bool swizzled_ready() { return pipeline_available<kBucketRows, true>(); }
+bool swizzled_ready() {
+    if (!pipeline_available<kBucketRows, true>()) return false;
+    // Called before the existing 321-row verification, outside graph capture.
+    if (cudaFuncSetAttribute(wave_down, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                             pipeline_bytes<kMax>) == cudaSuccess) return true;
+    cudaGetLastError();
+    return false;  // caller verifies the original pipeline instead
+}
 
 void pipeline_project(const Product& p, const Schedule& schedule, bool up, void* stream) {
     if (up) dispatch<kBucketRows, true, false>(p, schedule, (cudaStream_t) stream);
@@ -451,7 +495,9 @@ void pipeline_project(const Product& p, const Schedule& schedule, bool up, void*
 
 void swizzled_project(const Product& p, const Schedule& schedule, bool up, void* stream) {
     if (up) dispatch<kBucketRows, true, true>(p, schedule, (cudaStream_t) stream);
-    else dispatch<kBucketRows, false, true>(p, schedule, (cudaStream_t) stream);
+    else if (!down_pages(schedule, [&](const Bucket& b, unsigned mask) {
+        launch_down(p, b, mask, (cudaStream_t) stream);
+    })) dispatch<kBucketRows, false, true>(p, schedule, (cudaStream_t) stream);
 }
 
 Resources resources(bool pipeline, bool up, int rows) {

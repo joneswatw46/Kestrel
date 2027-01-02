@@ -445,6 +445,13 @@ if(BUILD_TESTING)
     add_test(NAME sm120-exl3-consume COMMAND kestrel-exl3-consume-gpu-test)
     set_tests_properties(sm120-exl3-consume PROPERTIES LABELS "sm120" SKIP_RETURN_CODE 77 TIMEOUT 600)
 
+    add_executable(kestrel-exl3-wave-gpu-test tests/exl3_wave.cu)
+    target_link_libraries(kestrel-exl3-wave-gpu-test PRIVATE model_mistral5 CUDA::cudart CUDA::cuda_driver cublas_library)
+    set_target_properties(kestrel-exl3-wave-gpu-test PROPERTIES CUDA_ARCHITECTURES 120-real
+                          CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
+    add_test(NAME sm120-exl3-wave COMMAND kestrel-exl3-wave-gpu-test)
+    set_tests_properties(sm120-exl3-wave PROPERTIES LABELS "sm120" SKIP_RETURN_CODE 77 TIMEOUT 600)
+
     add_executable(kestrel-exl3-strided-gpu-test tests/exl3_strided.cu)
     target_include_directories(kestrel-exl3-strided-gpu-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/basalt/src)
     target_link_libraries(kestrel-exl3-strided-gpu-test PRIVATE model_mistral5 CUDA::cudart cublas_library)

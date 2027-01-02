@@ -1,4 +1,5 @@
 #include "basalt/kernels/exl3_core.hpp"
+#include "basalt/kernels/exl3_tile.hpp"
 
 #include <array>
 #include <bitset>
@@ -153,7 +154,59 @@ static void decode() {
             !core::decode(mode, 120, 96, true, 768, 2048, 16), "decode fallback");
 }
 
+static void pages() {
+    namespace tile = basalt::kernels::exl3_tile;
+    auto run = [](std::array<int, 5> counts, std::vector<unsigned> expected) {
+        tile::Schedule schedule;
+        int start = 65531;
+        std::vector<tile::Segment> ref;
+        for (int i = 0; i < 5; ++i) {
+            for (int j = 0; j < counts[i]; ++j) {
+                const int n = 64 * i + (j % 2 ? 64 : 25);
+                const auto id = static_cast<uint16_t>(ref.size());
+                schedule.add(id, start, n);
+                ref.push_back({start, id, static_cast<uint16_t>(n)});
+                start += n;
+            }
+        }
+        std::vector<bool> seen(ref.size());
+        size_t pages = 0, total = 0;
+        const bool packed = tile::down_pages(schedule, [&](const tile::Bucket& b, unsigned mask) {
+            require(b.size > 0 && b.size <= 480 && mask == expected.at(pages++), "page classification");
+            unsigned bits = 0;
+            int prior = 5;
+            for (int i = 0; i < b.size; ++i) {
+                const auto s = b.segments[i];
+                const auto& original = ref.at(s.expert);
+                require(!seen[s.expert] && original.start == s.start && original.count == s.count, "segment lost");
+                seen[s.expert] = true;
+                ++total;
+                const int bucket = (s.count - 1) / 64;
+                require(bucket <= prior, "page order");
+                prior = bucket;
+                bits |= 1u << bucket;
+            }
+            require(bits == mask, "capacity bits");
+        });
+        require(packed == !expected.empty() && pages == expected.size() && total == (packed ? ref.size() : 0),
+                "fallback or page coverage");
+    };
+    run({}, {});
+    run({481}, {});
+    run({480, 0, 1}, {});
+    run({22, 1, 1, 1, 1}, {31});
+    run({479, 1}, {3});
+    run({479, 2}, {3, 1});
+    run({481, 479, 2, 0, 1}, {22, 1, 3});
+    run({479, 479, 479, 479, 479}, {24, 12, 6, 3, 1});
+    tile::Schedule check;
+    check.add(0, 65530, 321);
+    require(!tile::down_pages(check, [](const auto&, unsigned) {}) &&
+            check.buckets[2][0].segments[1].start == 65722, "321 verification stays homogeneous");
+}
+
 int main() {
+    pages();
     decode();
     modes();
     windows();
