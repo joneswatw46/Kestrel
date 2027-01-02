@@ -56,6 +56,12 @@ RTX5000 待驗 `ctest --test-dir build -R '^sm120-exl3-core$' -V`（`kestrel-exl
 
 純 DQ 邏輯流量按每片 K×N×14/16 bytes trellis、2×(K+N) bytes scale 和 2×K×N bytes 寫回加總。GDP 162,852,864 B，SDSA 40,725,504 B。按雙向合計實測 1106.37 GB/s（規格 1344 GB/s），假設全走外部記憶體且各讀寫一次，純傳輸估算分別 147.20（121.17）與 36.81（30.30）µs。快取命中、重讀和運算會改變實際時間。有效 GB/s = dq_B / (ms × 10⁶)，整段有效 TFLOP/s = 2 × rows × K × ΣN / (ms × 10⁹)，分別只讀 dq 與 product 的時間。這些是邏輯指標。正式測速關閉 trace 與 profiler，以完整投影和 §7 同輸入分長度的產品回歸決定是否採用，單獨 DQ 變快不足以導入。
 
+**GDP 晶片內還原與消費（獨立實驗，尚未實機）**
+
+以 #179 的逐片 `immediate` 為基線。授權後在 RTX5000 跑 `ctest --test-dir build -R '^sm120-exl3-consume$' -V`，比較舊 `fused`（64 列）與 `cta128`、`cta256`。後兩者讓 512 threads 共用 128×128 DQ，依序以兩個 64 欄半片做 FP32 累加。每組 3,456 tiles，晶片內方案重做 ⌈列數／CTA 列數⌉ 組。省去 108 MiB FP16 寫回與至少一次等量邏輯讀取，按 1106.37 GB/s 折算約 205 µs。512 列約 58 GFLOP，按 268 TFLOP/s 約 216 µs。這兩項受重疊、L2 與重複解碼影響，不可相加或視為實測節省。
+
+`EXL3 consume` 的 `kernel` 核實符號、資源與幾何，`check` 檢查完整位元、有限值、哨兵及首尾列各片兩端 FP64 參考。32／64／128／256／257／512／4096／16384 列各暖機後交錯八輪，`sample` 和 `timing` 含轉型及四片完整乘法。正的 `delta_us` 表示比同列數基線中位數快。任一位元不同即 `product_bits=ineligible`，即使相對 L2 ≤ 0.002 且實驗完成也不得採用。此實驗與原有驗收分開，未更動產品。
+
 ## 2. 產品邊界
 
 Kestrel 是 AI Lab 的本地推論引擎。現行目標：
