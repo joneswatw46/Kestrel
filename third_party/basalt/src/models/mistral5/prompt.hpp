@@ -28,6 +28,7 @@
 #include "basalt/platform/clock.hpp"
 #include "basalt/prefill/moe_mxfp8.hpp"
 #include "models/mistral5/prefill_timing.hpp"
+#include "basalt/kernels/exl3_prompt.hpp"
 #include "models/mistral5/prompt_file_ring.hpp"
 #include "models/mistral5/routed_split.hpp"
 
@@ -38,6 +39,7 @@ struct RouterArgs;
 namespace basalt::models::mistral5 {
 
 class Session;
+void exl3_prompt_relu2_half(const float* x, uint16_t* y, int64_t n, float cap, void* stream);
 struct Work;
 
 /// A prompt can borrow the tail of the expert arena. Only the allocations outside it need freeing.
@@ -169,6 +171,14 @@ public:
     void start(cudaStream_t st);
     PrefillStageClock<PrefillCudaEvents>* timing = nullptr;
     void mark(PrefillStage stage) { if (timing) timing->mark(stage); }
+    struct Products {
+        kernels::exl3_core::Mode mode{};
+        cudaStream_t stream = nullptr;
+        kernels::exl3_core::PromptStats stats{};
+        bool active(int rows, cudaStream_t st) const {
+            return stream == st && kernels::exl3_core::prompt_rows(mode, rows);
+        }
+    } products;
     void report_timing(int rows, int chunks);
     struct ActivationTiming {
         kernels::exl3_tile::UpTiming tile{}, fused{};
@@ -301,6 +311,7 @@ private:
     uint16_t* exl3_dn_f16_ = nullptr;
     uint16_t* exl3_gemm_act_ = nullptr;
     float* exl3_gemm_prod_ = nullptr;
+    size_t exl3_prod_bytes_ = 0;
     std::optional<bool> pipeline_verified_, swizzle_verified_;
     bool verify_exl3_pipeline(cudaStream_t st, bool* use_swizzle = nullptr);
     unsigned long long* exl3_fuse_ptr_ = nullptr;

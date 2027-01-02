@@ -84,6 +84,7 @@ void PromptPath::mx8_exl3_buf(const Mx8& m, const uint16_t* x16, int rows, float
             const auto* svh = static_cast<const uint16_t*>(sl.svh) + r0;
             if (timing) ++timing->dense_dequants;
             bk::exl3_dequant_slice_f16(sl.type, m.K, sub, tr, sl.suh, svh, dq_buf, st);
+            ++products.stats.single;
             gemm_xf16(dq_buf, sub, m.K, x16, rows, y + col_off + r0, ld_y, false, st);
         }
         col_off += sl.n_out;
@@ -102,10 +103,40 @@ void PromptPath::mx8(const Mx8& m, const float* x, int rows, float* y, cudaStrea
             return;
         }
         const int strip = std::max(1, (int) (exl3_act_u16_ / (size_t) m.K));
+        // Only this entry owns the entire dq_ and product banks. The
+        // preceding expert scatter is ordered before us on the prompt
+        // stream. Neither cast nor GEMM uses either bank as workspace.
+        namespace pc = bk::exl3_core;
+        const bool multi = m.exl3_n > 1;
+        auto* bank = multi ? reinterpret_cast<uint16_t*>(exl3_gemm_prod_) : dq_;
+        const size_t bytes = multi ? exl3_prod_bytes_ : dq_bytes_;
+        const bool planned = products.active(rows, st) && rows <= rows_ && (multi ? rows <= strip : rows > strip) &&
+            pc::prompt_projection(m.K, m.rows, m.exl3_n, m.exl3, bank, bytes, dq_bytes_) &&
+            pc::separate(bank, bytes, x, size_t(rows) * m.K * sizeof(float)) &&
+            pc::separate(bank, bytes, y, size_t(rows) * m.rows * sizeof(float)) &&
+            pc::separate(bank, bytes, exl3_act_, exl3_act_u16_ * 2);
         for (int r0 = 0; r0 < rows; r0 += strip) {
             const int sr = std::min(strip, rows - r0);
             bk::exl3_f32_to_f16(x + (size_t) r0 * m.K, exl3_act_, (int64_t) sr * m.K, st);
-            mx8_exl3_buf(m, exl3_act_, sr, y + (size_t) r0 * m.rows, m.rows, dq_, dq_bytes_, st);
+            auto* dst = y + (size_t) r0 * m.rows;
+            if (planned && multi) {
+                pc::prompt_dequant(m.exl3, m.exl3_n, bank, st);
+                if (timing) ++timing->dense_dequants;
+                ++products.stats.batch;
+                products.stats.slices += m.exl3_n;
+                size_t col = 0;
+                for (int i = 0; i < m.exl3_n; ++i) {
+                    const int width = m.exl3[i].n_out;
+                    gemm_xf16(bank + col * m.K, width, m.K, exl3_act_, sr, dst + col, m.rows, false, st);
+                    col += width;
+                }
+            } else if (planned && r0) {
+                // The first strip populated dq_ with one complete eh matrix.
+                gemm_xf16(dq_, m.rows, m.K, exl3_act_, sr, dst, m.rows, false, st);
+                ++products.stats.reused;
+            } else {
+                mx8_exl3_buf(m, exl3_act_, sr, dst, m.rows, dq_, dq_bytes_, st);
+            }
         }
         return;
     }
@@ -236,6 +267,20 @@ void PromptPath::mlp(const Mx8& up, const Mx8& down, int rows, float* y, cudaStr
         // Both dense and shared prompt FFNs run on the prompt stream.
         // EXL3 cannot take scan_beside: the last expert scatter and combine
         // precede this call. Leave Work (especially lat/ffh and routed) alone.
+        const bool fuse = products.active(rows, st) && rows <= rows_ && up.exl3_n == 1 && down.exl3_n == 1 &&
+            up.K == 3072 && down.rows == 3072 && (up.rows == 4096 || up.rows == 12288) && up.rows == down.K &&
+            up.exl3[0].n_out == up.rows && down.exl3[0].n_out == down.rows &&
+            cpu::exl3_supported(up.exl3[0].type) && cpu::exl3_supported(down.exl3[0].type);
+        auto activate = [&](float* src, uint16_t* dst, int nr) {
+            const int64_t n = (int64_t) nr * up.rows;
+            if (fuse && bk::exl3_core::separate(src, n * sizeof(float), dst, n * sizeof(uint16_t))) {
+                exl3_prompt_relu2_half(src, dst, n, m_.geo().clamp, st);
+                ++products.stats.activated;
+            } else {
+                relu2(src, src, n, m_.geo().clamp, st);
+                bk::exl3_f32_to_f16(src, dst, (int64_t) nr * down.K, st);
+            }
+        };
         const auto plan = prompt_exl3_ffn(m_.geo(), rows_, rows, up.K, up.rows, down.rows);
         if (plan && up.is_exl3() && down.is_exl3() && up.rows == down.K &&
             exl3_prefill_hid_ && exl3_gemm_prod_ && exl3_act_ && (size_t) rows * up.K <= exl3_act_u16_ &&
@@ -244,11 +289,9 @@ void PromptPath::mlp(const Mx8& up, const Mx8& down, int rows, float* y, cudaStr
             auto* weights = reinterpret_cast<uint16_t*>(exl3_gemm_prod_);
             auto* hidden = reinterpret_cast<float*>(exl3_prefill_hid_);
             auto* activated = exl3_prefill_hid_ + plan.hidden_offset;
-            const int64_t n = (int64_t) rows * up.rows;
             bk::exl3_f32_to_f16(w_->xf, exl3_act_, (int64_t) rows * up.K, st);
             mx8_exl3_buf(up, exl3_act_, rows, hidden, up.rows, weights, plan.weight_bytes, st);
-            relu2(hidden, hidden, n, m_.geo().clamp, st);
-            bk::exl3_f32_to_f16(hidden, activated, n, st);
+            activate(hidden, activated, rows);
             mx8_exl3_buf(down, activated, rows, y, down.rows, weights, plan.weight_bytes, st);
             return;
         }
@@ -264,13 +307,13 @@ void PromptPath::mlp(const Mx8& up, const Mx8& down, int rows, float* y, cudaStr
                 mx::quantize_tokens(w_->xf + (size_t) r0 * up.K, sr, up.K, up.K, eb_.xq_h, st);
                 mx8_planes(up, eb_.xq_h, sr, h_f32, st);
             }
-            relu2(h_f32, h_f32, (int64_t) sr * up.rows, m_.geo().clamp, st);
             float* y_dst = y + (size_t) r0 * down.rows;
             if (down.is_exl3()) {
-                bk::exl3_f32_to_f16(h_f32, dq_, (int64_t) sr * down.K, st);
+                activate(h_f32, dq_, sr);
                 const size_t h16_u16 = ((size_t) sr * (size_t) down.K + 127) & ~size_t(127);
                 mx8_exl3_buf(down, dq_, sr, y_dst, down.rows, dq_ + h16_u16, dq_bytes_ - h16_u16 * 2, st);
             } else {
+                relu2(h_f32, h_f32, (int64_t) sr * up.rows, m_.geo().clamp, st);
                 mx::quantize_tokens(h_f32, sr, down.K, down.K, eb_.xq_h, st);
                 mx8_planes(down, eb_.xq_h, sr, y_dst, st);
             }

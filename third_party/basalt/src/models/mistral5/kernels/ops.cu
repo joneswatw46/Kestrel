@@ -99,6 +99,15 @@ __global__ void relu2_kernel(const float* __restrict__ x, float* __restrict__ y,
     }
 }
 
+__global__ void exl3_prompt_relu2_half_kernel(const float* __restrict__ x, uint16_t* __restrict__ y,
+                                               int64_t n, float cap) {
+    bk::pdl_wait();
+    for (int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (int64_t) gridDim.x * blockDim.x) {
+        const float v = fmaxf(cap * tanhf(x[i] / cap), 0.0f);
+        y[i] = __half_as_ushort(__float2half(v * v));
+    }
+}
+
 constexpr int kMaxSlots = 16;   // latent_combine's slots a row at most
 
 template <bool Full>
@@ -491,6 +500,13 @@ void replicate_streams(const float* x, int rows, int width, float* streams, void
     if (rows <= 0) return;
     replicate_kernel<<<rows, kThreads, 0, (cudaStream_t) stream>>>(x, width, streams);
     check("replicate_streams");
+}
+
+void exl3_prompt_relu2_half(const float* x, uint16_t* y, int64_t n, float cap, void* stream) {
+    if (n <= 0) return;
+    bk::launch_pdl(exl3_prompt_relu2_half_kernel, dim3(elems_grid(n)), dim3(256), 0,
+                   (cudaStream_t) stream, x, y, n, cap);
+    check("exl3_prompt_relu2_half");
 }
 
 void relu2(const float* x, float* y, int64_t n, float cap, void* stream) {

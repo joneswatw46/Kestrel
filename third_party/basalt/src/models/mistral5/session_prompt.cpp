@@ -13,6 +13,7 @@
 #include "models/mistral5/kv_stage_plan.hpp"
 #include "models/mistral5/prompt.hpp"
 
+#include "basalt/log.hpp"
 #include <algorithm>
 #include <cstring>
 #include <stdexcept>
@@ -62,6 +63,26 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
     const int S = grouped ? n_images + (text ? 1 : 0) : whole_rest(rows, R, fits, chunk_from());
     rows = grouped ? rows : std::min(rows, S * R);
     Work& w = prompt_->work();
+    // A pass and its history products are serialized on stream_. Never
+    // carry eligibility across early exits, image groups or window calls.
+    auto& products = prompt_->products;
+    struct ResetProducts {
+        PromptPath::Products& p;
+        ~ResetProducts() { p = {}; }
+    } reset_products{products};
+    const bool native_text = tokens && !embeds && !grouped && !m_.tp2() && m_.tier() &&
+                             m_.tier()->peers().empty() &&
+                             m_.pack().native_exl3_kernel() && m_.decode_uniform();
+    if (native_text && (decode_mode_.two_words || decode_mode_.swizzle)) {
+        int sms = 0;
+        if (cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, m_.device()) == cudaSuccess &&
+            kernels::exl3_core::prompt_enabled(kernels::exl3_core::current_sm(), sms, true, true, g_,
+                                              std::getenv("KESTREL_EXL3_PREFILL"),
+                                              std::getenv("KESTREL_EXL3_GROUPED_GEMM"))) {
+            products.mode = decode_mode_;
+            products.stream = stream_;
+        }
+    }
     const auto text_stream = [&](int s) { return text && s == 1; };
     const auto image_index = [&](int s) { return text && s > 1 ? s - 1 : s; };
     const auto n_of = [&](int s) {
@@ -162,6 +183,14 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
         }
         prompt_->use(0);
         prompt_->report_timing(rows, S);
+        if (native_text && decode_trace_) {
+            const auto& a = products.stats;
+            const char* mode = decode_mode_.two_words ? (decode_mode_.swizzle ? "both" : "short")
+                                                       : (decode_mode_.swizzle ? "pipeline" : "off");
+            basalt::log::info("basalt", "EXL3 core prefill mode=%s pos=%lld rows=%d chunks=%d single_dq=%d "
+                              "batch_dq=%d batch_slices=%d reuse_skip=%d fused_act=%d",
+                              mode, (long long) pos0, rows, S, a.single, a.batch, a.slices, a.reused, a.activated);
+        }
     } catch (const std::exception& e) {
         if (join_pending_) {
             cudaStreamSynchronize(side_);

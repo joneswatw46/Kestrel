@@ -6,6 +6,7 @@
 #include "basalt/kernels/exl3_kernels.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/pdl.hpp"
+#include "basalt/kernels/exl3_prompt.hpp"
 #include "basalt/log.hpp"
 
 #include <cuda_fp16.h>
@@ -558,6 +559,23 @@ void exl3_dequant_mat_f16_multi(int type, int64_t n_in, int64_t n_out, size_t ma
         }
         dequant_matrices(type, a, nb, (cudaStream_t) stream);
     }
+}
+
+void exl3_core::prompt_dequant(const Exl3DenseSlice* slices, int count, uint16_t* dst, void* stream) {
+    DqArgs a{};
+    static_assert(sizeof(a.m) / sizeof(DqMat) >= 4);
+    for (int i = 0; i < count; ++i) {
+        auto& m = a.m[i];
+        m.w = static_cast<const uint32_t*>(slices[i].trellis);
+        m.suh = static_cast<const __half*>(slices[i].suh);
+        m.svh = static_cast<const __half*>(slices[i].svh);
+        m.dst = dst;
+        m.n_in = 3072;
+        m.n_out = slices[i].n_out;
+        m.row_mul = 1;
+        dst += size_t(m.n_in) * m.n_out;
+    }
+    dequant_matrices(slices[0].type, a, count, (cudaStream_t) stream);
 }
 
 void exl3_dequant_slice_f16(int type, int64_t n_in, int64_t n_out, const void* trellis, const void* suh, const void* svh,
