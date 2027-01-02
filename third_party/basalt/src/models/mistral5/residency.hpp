@@ -127,8 +127,11 @@ struct ResidencyState {
 };
 
 /// `vhead`: the head runs in its two stages (mx_vhead), 2 to the depth of a min_p list. `head` and `rows` are at most 64, so bits
-/// 15 and 7 are free for it.
-inline uint64_t single_window_graph_key(int64_t keys, bool all_on_card, int head, int rows, int vhead = 0, bool adapted = false) {
+/// 15 and 7 are free for it. Reserve row codes 65..68 for Dense generation
+/// so a final prompt draw cannot populate or replay a generation graph.
+inline uint64_t single_window_graph_key(int64_t keys, bool all_on_card, int head, int rows, int vhead = 0,
+                                        bool adapted = false, bool dense = false) {
+    if (dense && rows >= 1 && rows <= 4) rows += 64;
     return ((uint64_t) keys << 18) | ((uint64_t) adapted << 17) | ((uint64_t) all_on_card << 16) | ((uint64_t) (vhead > 0) << 15) | ((uint64_t) (vhead > 1) << 7) | ((uint64_t) head << 8) | (uint64_t) rows;
 }
 

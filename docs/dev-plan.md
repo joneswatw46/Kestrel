@@ -14,7 +14,7 @@
 
 ### 1.1 現行主目標與優先級
 
-本輪主開發方向是 **EXL3 底層架構與專用 CUDA kernel**。目標是短、中、長 prefill 到 decode 都能逐級提升。本輪起點為已合併 #174 `48c354fa478b91c097f7ac6d52a4f7f9d12bd04f`。保留 #172 的 B 載入及 activation 計時修正，沿用 #173 的 chunk、路由、分流門檻、預設混合路徑及明確 fallback。§2–§8 的官方原生 BF16／MXFP4、其他格式、模型、API、KIR、精度、Vision、MTP 與驗收要求繼續有效。
+本輪主開發方向是 **EXL3 底層架構與專用 CUDA kernel**。目標是短、中、長 prefill 到 decode 都能逐級提升。本輪 Dense 起點為已合併 #175 `d61feb3e0d39ddb3ce973e94867cc94abae449de`。保留 #172 的 B 載入及 activation 計時修正，沿用 #173 的 chunk、路由、分流門檻、預設混合路徑及明確 fallback。§2–§8 的官方原生 BF16／MXFP4、其他格式、模型、API、KIR、精度、Vision、MTP 與驗收要求繼續有效。
 
 1. 優先驗證 SM120 Nano uniform EXL3、上下投影 K2=6、768／4096、平方 ReLU。短 prefill、小 expert 和原生 v8 decode 分別以兩個字取得八個 state。中長 prefill 的 64／128／192／256／320 列 pipeline 成對載入 scale 並提早打包。原始 expert 達 2048 列時仍走預設 GEMM，尾段不重新分流。
 2. 先核對實際啟動、逐位輸出、獨立參考相對 L2、哨兵和 321 列自驗與失敗回退。再於 RTX5000 同卡同版、相同資料與設定，用未設 `KESTREL_EXL3_CORE` 的同版原路徑分別對照 `short`、`pipeline`、`both`。未知值與不支援配置沿用原路徑。每組用新程序建立圖，合成測試則在同一程序交錯啟動並分開快取自驗。控制組與候選均須暖機，至少七輪交錯取中位數。
@@ -29,6 +29,16 @@
 #174 的欄置換在 512 至 1M 的 70 組均退步，320 列 local_B 曾為 64／72。新候選保留 Windows 每 lane 八個視窗、Consumer 的 MMA 次序及 cp.async 屏障。64 至 256 列以欄 bit 2 切換組內列 bit 3，寫入時同一 lane 的 16 個元素共用調整。原本相隔四欄的寫入相差 544 words，模 32 重疊，調整後相差 ±8 banks。讀取 warp 的四個相鄰欄共用調整。320 列有 80 個常駐累加值，沿用線性轉置。五桶都用八次 half2 讀取 16 個輸出 scale，FP32 乘法結束即按原捨入打包為八對，縮短跨屏障存活時間。維持 98 KiB 上限、321 列自驗與失敗回退。
 
 RTX5000 待驗 `ctest --test-dir build -R '^sm120-exl3-core$' -V`（`kestrel-exl3-strided-gpu-test --core-ab`）。保留 27 組，另於 rows 適用卡加 7 種列數 × uniform／混合。核對實際上下 kernel、資源、動態 v8 逐位對照、CPU FP64 L2、哨兵、圖重播與七輪交錯中位數。離線編譯資源不代表實機速度。
+
+**原生文字 Dense GEMV 候選**
+
+#175 兩組 Nsight 診斷中，`exl3_dense_1band_smem_multi_kernel<8,16,2>` 約佔圖內 kernel 事件時長總和的 39%～46%。事件可重疊，這個比例不能推算牆鐘或算力佔比。原始碼從 `Session::mx8` 的 `m.is_exl3()` 進入 `exl3_dense.cu`，與 expert v8 分開。舊 `exl3_dense_gemv` 入口固定使用動態版。Session 沿用 #175 的設定與原生 uniform 描述驗證，僅 `short`／`both`、SM120 超過 64 SM、相容 Nano 的 1～4 列文字生成視窗可用專用版。prompt、圖像嵌入、MTP 草稿、寬列和窄尾段維持原路徑。只有相同 K2 的整組 slice 可命中。
+
+依 `native_exl3.cpp` 和 `GdpShape`，3072 輸入允許 GDP [3072, 9216, 4608, 1536]、SDSA [4096, 256, 256]、共享 FFN 4096、早期 FFN 12288 和輸出頭 262144。反向投影允許 1536、4096、12288 到 3072。9216 是 GDP 的 K slice 寬度，未確認 9216 輸入的文字投影。6144 輸入見於 MTP。兩者作負控制。K2=14、10、8 的八個 state 以 7、5、4 bits 前進，最寬 89、75、44 bits。每 lane 從同一 tile 循環取 3、3、2 words，以 32-bit funnel shift 對齊。共用原 8 warps、16 塊分段、屏障、hi/lo、MMA、FP32 歸約、FWHT 和 scale。
+
+`ctest --test-dir build -R '^sm120-exl3-dense$' -V` 獨立執行 42 組合成資料，保留 #175 的 41 組。核對 `EXL3 dense mode=...` 的實際 fn、symbol、fixed、regs、local_B、static_B、dynamic_B、逐位輸出、跨度哨兵、FP64 相對 L2 ≤ 0.002、圖節點與兩次重播。`EXL3 dense timing` 記錄暖機後七輪交錯 CUDA event 的整個 GEMV 圖中位數。
+
+正式 generate 每模式用新程序。診斷設 `KESTREL_EXL3_CORE_TRACE=1` 配合 `nsys profile --trace=cuda --cuda-graph-trace=node`。解析 `EXL3 core dense kernel=window mode=<short|both> kind=<single|verify|window> run=<direct|capture_launch|replay> pos=<位置> rows=<視窗列數> k14=<次數> k10=<次數> k8=<次數>`。各欄計該視窗成功提交的專用 GEMV 核心數，逐 K2 對照 `exl3_dense_window_kernel<14|10|8>` 節點。圖鍵以列碼 65～68 隔開 prompt 最後一抽，成功提交才保存計數，重播取原圖資料，取樣同步成功才報。未開 trace 僅首個命中視窗記一次。未設、未知、`pipeline` 不應出現專用 Dense 核心或此訊息。分開核對 v8、short、pipeline 和 MTP，正式計時關閉 trace 與 profiler。實機驗證和效能判定待 RTX5000 收據。
 
 ## 2. 產品邊界
 

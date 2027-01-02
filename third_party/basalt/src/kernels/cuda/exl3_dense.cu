@@ -1,6 +1,7 @@
 // src/kernels/cuda/exl3_dense.cu - Dense EXL3 decode GEMV (`exl3_dense_gemv`), row-selective EXL3->MXFP8
 // conversion (`exl3_dequant_rows_to_mx8`), and FP32->FP16 prompt activation helper (`exl3_f32_to_f16`).
 #include "basalt/kernels/exl3_kernels.hpp"
+#include "basalt/kernels/exl3_dense.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/log.hpp"
@@ -19,6 +20,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
+#include <type_traits>
 
 namespace basalt::kernels {
 namespace {
@@ -82,9 +84,8 @@ __global__ void exl3_dense_out_multi_kernel(const float* __restrict__ y_in, floa
     y_out[(size_t) row * ld_out + r] = v * __half2float(__ldg(p.svh[s] + r_loc));
 }
 
-template<int WPB, int B_CHUNK, int MIN_BLKS>
-__global__ void __launch_bounds__(32 * WPB, MIN_BLKS)
-exl3_dense_1band_smem_multi_kernel(Exl3DenseParams p, float* __restrict__ y_in, int ncols) {
+template<int WPB, int B_CHUNK, int Fixed>
+__device__ __forceinline__ void dense_band(const Exl3DenseParams& p, float* __restrict__ y_in, int ncols) {
     extern __shared__ uint4 sm4[];
     __shared__ float part[WPB][8][16];
     uint32_t* sm32 = reinterpret_cast<uint32_t*>(sm4);
@@ -99,7 +100,7 @@ exl3_dense_1band_smem_multi_kernel(Exl3DenseParams p, float* __restrict__ y_in, 
         ++s_idx;
     }
 
-    const int k2 = p.k2[s_idx];
+    const int k2 = Fixed ? Fixed : p.k2[s_idx];
     const int kt_n = p.n_in / 16, nb = p.n_in / kHad;
     const int W = 4 * k2;
     const uint4* base4 = reinterpret_cast<const uint4*>(p.w[s_idx] + (size_t) band * (size_t) kt_n * (size_t) W);
@@ -108,7 +109,7 @@ exl3_dense_1band_smem_multi_kernel(Exl3DenseParams p, float* __restrict__ y_in, 
     auto run = [&](auto tag_k, auto tag_n) {
         constexpr int KIND = decltype(tag_k)::value;
         constexpr bool NARROW = decltype(tag_n)::value;
-        using LW = Mul1LaneWin<KIND>;
+        using LW = std::conditional_t<Fixed != 0, exl3_core::DenseWindow<Fixed>, Mul1LaneWin<KIND>>;
         const LW lw(lane, k2);
         const int gid = lane >> 2, tig = lane & 3;
         const int eb = NARROW ? (gid & 3) : gid, ec0 = NARROW ? (2 * tig) & 3 : 2 * tig, ec1 = ec0 + 1;
@@ -180,7 +181,9 @@ exl3_dense_1band_smem_multi_kernel(Exl3DenseParams p, float* __restrict__ y_in, 
         }
     };
 
-    if (k2 <= 4) {
+    if constexpr (Fixed != 0) {
+        run(Exl3IntTag<0>{}, Exl3BoolTag<true>{});
+    } else if (k2 <= 4) {
         if (ncols <= 4) run(Exl3IntTag<1>{}, Exl3BoolTag<true>{});
         else run(Exl3IntTag<1>{}, Exl3BoolTag<false>{});
     } else if (k2 <= 10) {
@@ -189,6 +192,27 @@ exl3_dense_1band_smem_multi_kernel(Exl3DenseParams p, float* __restrict__ y_in, 
     } else {
         if (ncols <= 4) run(Exl3IntTag<3>{}, Exl3BoolTag<true>{});
         else run(Exl3IntTag<3>{}, Exl3BoolTag<false>{});
+    }
+}
+
+template<int WPB, int B_CHUNK, int MIN_BLKS>
+__global__ void __launch_bounds__(32 * WPB, MIN_BLKS)
+exl3_dense_1band_smem_multi_kernel(Exl3DenseParams p, float* __restrict__ y_in, int ncols) {
+    dense_band<WPB, B_CHUNK, 0>(p, y_in, ncols);
+}
+
+template<int K2>
+__global__ void __launch_bounds__(256, 2)
+exl3_dense_window_kernel(Exl3DenseParams p, float* __restrict__ y_in, int ncols) {
+    dense_band<8, 16, K2>(p, y_in, ncols);
+}
+
+auto dense_kernel(int fixed) {
+    switch (fixed) {
+        case 14: return exl3_dense_window_kernel<14>;
+        case 10: return exl3_dense_window_kernel<10>;
+        case 8: return exl3_dense_window_kernel<8>;
+        default: return exl3_dense_1band_smem_multi_kernel<8, 16, 2>;
     }
 }
 
@@ -374,7 +398,13 @@ size_t exl3_dense_scratch_bytes(int64_t n_in, int64_t n_out_total, int max_ncols
 
 void exl3_dense_gemv(int n_in, int n_slices, const Exl3DenseSlice* slices, const float* x, float* y, int ld_out,
                      int ncols, void* scratch, void* stream, bool narrow_only) {
-    if (ncols <= 0 || n_slices <= 0) return;
+    (void) exl3_core::dense_gemv(n_in, n_slices, slices, x, y, ld_out, ncols, scratch, stream, false, narrow_only);
+}
+
+exl3_core::DenseLaunch exl3_core::dense_gemv(int n_in, int n_slices, const Exl3DenseSlice* slices, const float* x,
+                                            float* y, int ld_out, int ncols, void* scratch, void* stream,
+                                            bool enabled, bool narrow_only) {
+    if (ncols <= 0 || n_slices <= 0) return {};
     if (n_slices > kMaxDenseSlices || n_in <= 0 || n_in % kHad != 0 || !slices || !x || !y || !scratch) {
         basalt::log::error("basalt", "exl3_dense_gemv: invalid args (n_in=%d n_slices=%d ncols=%d)", n_in, n_slices,
                            ncols);
@@ -408,6 +438,20 @@ void exl3_dense_gemv(int n_in, int n_slices, const Exl3DenseSlice* slices, const
     const cudaStream_t s = (cudaStream_t) stream;
     const int nb = n_in / kHad;
     const int chunk_cols = narrow_only ? 4 : kMaxChunkCols;
+    const int fixed = dense_k2(enabled, n_in, n_slices, slices, ld_out, ncols);
+    auto kernel = dense_kernel(fixed);
+    int threads = 256, sm = std::min(nb, 16) * 8 * max_k2 * 16;
+    if (nb <= 6) {
+        kernel = exl3_dense_1band_smem_multi_kernel<4, 6, 4>;
+        threads = 128;
+    } else if (max_k2 <= 14) {
+        if (!fixed) ensure_smem<8, 16, 2>(sm);
+    } else {
+        kernel = exl3_dense_1band_smem_multi_kernel<8, 12, 2>;
+        sm = std::min(nb, 12) * 8 * max_k2 * 16;
+        ensure_smem<8, 12, 2>(sm);
+    }
+    int chunks = 0;
     for (int c0 = 0; c0 < ncols; c0 += chunk_cols) {
         const int nc = std::min(chunk_cols, ncols - c0);
         uint8_t* sp = (uint8_t*) scratch;
@@ -425,20 +469,8 @@ void exl3_dense_gemv(int n_in, int n_slices, const Exl3DenseSlice* slices, const
 
         exl3_dense_in_multi_kernel<<<dim3((unsigned) nb, (unsigned) nc, (unsigned) n_slices), kHad, 0, s>>>(xc, p);
 
-        if (nb <= 6) {
-            const int sm = std::min(nb, 6) * 8 * max_k2 * 16;
-            exl3_dense_1band_smem_multi_kernel<4, 6, 4><<<dim3((unsigned) bands_tot), 32 * 4, sm, s>>>(p, y_in, nc);
-        } else if (max_k2 <= 14) {
-            const int cnt = std::min(nb, 16);
-            const int sm = cnt * 8 * max_k2 * 16;
-            ensure_smem<8, 16, 2>(sm);
-            exl3_dense_1band_smem_multi_kernel<8, 16, 2><<<dim3((unsigned) bands_tot), 32 * 8, sm, s>>>(p, y_in, nc);
-        } else {
-            const int cnt = std::min(nb, 12);
-            const int sm = cnt * 8 * max_k2 * 16;
-            ensure_smem<8, 12, 2>(sm);
-            exl3_dense_1band_smem_multi_kernel<8, 12, 2><<<dim3((unsigned) bands_tot), 32 * 8, sm, s>>>(p, y_in, nc);
-        }
+        kernel<<<dim3((unsigned) bands_tot), threads, sm, s>>>(p, y_in, nc);
+        ++chunks;
 
         exl3_dense_out_multi_kernel<<<dim3((unsigned) (out_tot / kHad), (unsigned) nc), kHad, 0, s>>>(y_in, yc, ld_out,
                                                                                                       p);
@@ -448,6 +480,7 @@ void exl3_dense_gemv(int n_in, int n_slices, const Exl3DenseSlice* slices, const
         basalt::log::error("basalt", "exl3_dense_gemv failed: %s", cudaGetErrorString(e));
         std::exit(1);
     }
+    return {reinterpret_cast<const void*>(kernel), fixed, sm, chunks};
 }
 
 void exl3_dequant_rows_to_mx8(int type, const void* trellis, const void* suh, const void* svh, int64_t n_in,

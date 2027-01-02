@@ -82,11 +82,17 @@ struct PromptBuffers;
 uint64_t prompt_work_bytes(const Geometry& g, int R, int64_t context, bool share);
 bool work_layout(Work& w, const Geometry& g, int R, int64_t context, PromptBuffers& bufs);
 
-// Keep submitted projection pairs with the exact graph that owns them.
+struct DenseCounts {
+    int k14 = 0, k10 = 0, k8 = 0;
+    bool any() const { return k14 || k10 || k8; }
+};
+
+// Keep submitted projections with the exact graph that owns them.
 struct WindowGraph : core::CapturedGraph {
-    explicit WindowGraph(core::CapturedGraph&& g, int pairs = 0)
-        : core::CapturedGraph(std::move(g)), decode_pairs(pairs) {}
+    explicit WindowGraph(core::CapturedGraph&& g, int pairs = 0, DenseCounts counts = {})
+        : core::CapturedGraph(std::move(g)), decode_pairs(pairs), dense(counts) {}
     int decode_pairs;
+    DenseCounts dense;
 };
 
 /// The MTP block's chain: its scratch (one row), its inputs and its graphs by draft count.
@@ -365,7 +371,7 @@ private:
     void stage(Work& w, const int32_t* tokens, int rows, int64_t pos0);
     /// `vhead`: the head in its two stages, exact only on the rows a greedy pick or a list of at most kSamplerNarrowMax reads
     /// (1), or those and every row within kVheadDepth of the best (2: min_p with no top_k).
-    bool forward(const int32_t* tokens, int rows, int64_t pos0, int head, const float* embeds, std::string& err, int vhead = 0);
+    bool forward(const int32_t* tokens, int rows, int64_t pos0, int head, const float* embeds, std::string& err, int vhead = 0, bool generating = false);
     /// The last window's logits exact on every row: the whole head again over the rows' states after a two-stage one.
     bool ensure_exact_logits(std::string& err);
     bool batch_logits_stale() const { return batch_logits_ != nullptr && batch_logits_gen_ != m_.batch_round_gen(); }
@@ -546,6 +552,10 @@ private:
     // Immutable for the session and all its captured shapes.
     const kernels::exl3_core::Mode decode_mode_ = kernels::exl3_core::requested();
     const bool decode_trace_ = kernels::exl3_core::trace_enabled();
+    bool enable_dense() const;
+    const bool dense_enabled_ = enable_dense();
+    bool dense_window_ = false, dense_reported_ = false;
+    DenseCounts dense_;
     bool decode_reported_ = false;
     int decode_pairs_ = 0;
     const char* decode_run_ = "direct";

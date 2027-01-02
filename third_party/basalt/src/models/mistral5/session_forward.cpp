@@ -7,6 +7,7 @@
 #include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/exl3_kernels.hpp"
+#include "basalt/kernels/exl3_dense.hpp"
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/bf16_vhead.hpp"
@@ -146,28 +147,49 @@ bool Session::check(std::string& err) {
     return true;
 }
 
+bool Session::enable_dense() const {
+    const bool native = !m_.tp2() && m_.pack().native_exl3_kernel();
+    const bool uniform = m_.decode_uniform();
+    if (!decode_mode_.two_words || !native || !uniform) return false;
+    int major, minor, sms;
+    const int dev = m_.device();
+    return cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
+           cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev) == cudaSuccess &&
+           cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) == cudaSuccess &&
+           bk::exl3_core::dense_enabled(decode_mode_, major * 10 + minor, sms, native, uniform, g_);
+}
+
 // A window of `rows` rows at pos0 (rows <= w_.R): its graph by shape, launched once its staging is out. `embeds`
 // (device rows) stand in for the tokens' embeddings, launched direct.
-bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, const float* embeds, std::string& err, int vhead) {
+bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, const float* embeds, std::string& err, int vhead, bool generating) {
     batch_logits_ = nullptr;
     TierExperts* ex = m_.experts();
     if (!ex->begin_window(stream_, err) || !ex->launch_peers(rows, err)) return false;
     decode_pairs_ = 0;
+    dense_ = {};
     decode_run_ = "direct";
     stage(w_, tokens, rows, pos0);
     const int64_t keys = keys_of(pos0 + rows - 1);
     bool ok = true;
     try {
         const bk::PdlScope pdl(true, true);   // the window's kernels launch in the shadow of the ones before them
+        // Only the text generation body owns this scope. Drafts, prompt
+        // tails, image embeddings and out-of-window head calls stay dynamic.
+        struct Reset {
+            bool& active;
+            ~Reset() { active = false; }
+        } reset{dense_window_};
+        dense_window_ = bk::exl3_core::dense_window(dense_enabled_, generating, embeds, head, rows);
         if (embeds) {
             replicate_streams(embeds, rows, g_.n_embd, w_.streams, stream_);
             body(w_, rows, head, keys, true, -1, vhead);
         } else {
-            const uint64_t key = single_window_graph_key(keys, ex->all_on_card(), head, rows, vhead, adapted_);
+            const uint64_t key = single_window_graph_key(keys, ex->all_on_card(), head, rows, vhead, adapted_, dense_window_);
             auto it = graphs_.find(key);
             if (it != graphs_.end()) {
                 ok = it->second.launch(stream_, err);
                 decode_pairs_ = it->second.decode_pairs;
+                if (ok) dense_ = it->second.dense;
                 decode_run_ = "replay";
             } else if (direct_.insert(key).second || nocapture_.count(key) != 0 ||
                        std::getenv("KESTREL_NATIVE_DUMP")) {   // a shape's first window runs direct, as does one whose graph found no device memory
@@ -188,7 +210,7 @@ bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, c
                     ok = gr.end(stream_, err, Priority::Captured) && gr.launch(stream_, err);
                 }
                 if (ok) {
-                    graphs_.try_emplace(key, std::move(gr), decode_pairs_);
+                    graphs_.try_emplace(key, std::move(gr), decode_pairs_, dense_);
                     decode_run_ = "capture_launch";
                 } else if (gr.status() == cudaErrorMemoryAllocation) {   // the graph found no device memory and nothing ran: run the window direct
                     (void) cudaGetLastError();
@@ -197,6 +219,7 @@ bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, c
                     evict_graphs();
                     nocapture_.insert(key);
                     decode_pairs_ = 0;
+                    dense_ = {};
                     embed_streams(m_.embedding(), w_.io, rows, g_.n_embd, w_.streams, stream_);
                     body(w_, rows, head, keys, true, -1, vhead);
                     ok = true;
@@ -260,7 +283,11 @@ void Session::mx8(Work& w, const Mx8& m, const float* x, int rows, float* y) {
     }
     if (m.is_exl3()) {
         if (!x) throw std::runtime_error("mistral5 exl3_dense: null activation");
-        bk::exl3_dense_gemv((int) m.K, m.exl3_n, m.exl3, x, y, (int) m.rows, rows, w.exl3_dense_scr, stream_);
+        const auto launch = bk::exl3_core::dense_gemv((int) m.K, m.exl3_n, m.exl3, x, y, (int) m.rows, rows,
+                                                      w.exl3_dense_scr, stream_, dense_window_);
+        if (launch.fixed_k2 == 14) dense_.k14 += launch.chunks;
+        if (launch.fixed_k2 == 10) dense_.k10 += launch.chunks;
+        if (launch.fixed_k2 == 8) dense_.k8 += launch.chunks;
         return;
     }
     if (x) bk::native_quantize_q8_1(x, w.xq, (int) m.K, rows, stream_);

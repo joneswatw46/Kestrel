@@ -2,6 +2,7 @@
 // experts' reports and SLEEP.
 #include "models/mistral5/session_internal.hpp"
 
+#include "basalt/log.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/tier_reports.hpp"
@@ -146,7 +147,7 @@ model::Result Session::decode_window(const model::DecodeRequest& r) {
                               r.sampling->xtc_prob <= 0.0f && r.sampling->smooth_factor <= 0.0f &&
                               r.sampling->dyna_low == r.sampling->dyna_high;
         const int vhead = !m_.vproxy() || !bk::mx_vhead_supported(g_.n_embd, g_.n_vocab, head) ? 0 : vhead_safe ? 1 : to_depth ? 2 : 0;
-        if (!forward(r.tokens + t0, n, r.pos + t0, head, nullptr, err, vhead)) return {model::Status::Error, "mistral5: " + err};
+        if (!forward(r.tokens + t0, n, r.pos + t0, head, nullptr, err, vhead, r.output_remaining > 0)) return {model::Status::Error, "mistral5: " + err};
         hist_.insert(hist_.end(), r.tokens + t0, r.tokens + t0 + n);
         head_rows_ = head;
         if (!want) continue;
@@ -160,6 +161,12 @@ model::Result Session::decode_window(const model::DecodeRequest& r) {
         }
         // generate sets output_remaining only in its generation loop.
         // Exclude prompt's last draw and diagnostic token-at-a-time prefill.
+        if (r.output_remaining > 0 && dense_.any() && (decode_trace_ || !dense_reported_)) {
+            basalt::log::info("basalt", "EXL3 core dense kernel=window mode=%s kind=%s run=%s pos=%lld rows=%d k14=%d k10=%d k8=%d",
+                              decode_mode_.swizzle ? "both" : "short", r.row_tokens ? "verify" : (n == 1 ? "single" : "window"),
+                              decode_run_, (long long) (r.pos + t0), n, dense_.k14, dense_.k10, dense_.k8);
+            dense_reported_ = true;
+        }
         if (r.output_remaining > 0 && decode_pairs_)
             report_decode(r.row_tokens ? "verify" : (n == 1 ? "single" : "window"), r.pos + t0, n);
         if (r.row_tokens) std::copy(p, p + n, r.row_tokens + t0);
