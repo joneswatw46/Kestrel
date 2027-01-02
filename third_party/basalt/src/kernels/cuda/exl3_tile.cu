@@ -181,7 +181,8 @@ static_assert(kDqColStride == 136 && kDqRowGrp == 17);
 template<int H, bool Swizzle>
 __device__ __forceinline__ void transpose(float* sm, const float (&v)[8][2][2]) {
     const int t = lane_thread();
-    const int row = (t >> 6) * kDqRowGrp + ((t >> 2) & 15);
+    const int row = (t >> 6) * kDqRowGrp +
+                    exl3_core::physical_row<Swizzle>(2 * (t & 3), (t >> 2) & 15);
 #pragma unroll
     for (int k = 0; k < 4; ++k)
 #pragma unroll
@@ -189,7 +190,7 @@ __device__ __forceinline__ void transpose(float* sm, const float (&v)[8][2][2]) 
 #pragma unroll
             for (int i = 0; i < 2; ++i) {
                 const int col = 16 * k + 8 * j + 2 * (t & 3) + i;
-                sm[exl3_core::physical_col<Swizzle>(col) * kDqColStride + row] = v[4 * H + k][j][i];
+                sm[col * kDqColStride + row] = v[4 * H + k][j][i];
             }
 }
 
@@ -217,17 +218,19 @@ __device__ __forceinline__ void pipeline_loop(Consumer<Rows, Up>& c, const DqMat
         c.prefetch(kb * kWidth);
         float v[8][2][2];
         windows.transform(v);
-        transpose<0, Swizzle>(sm, v);
+        // Keep linear addresses at 320: 80 live accumulators already
+        // compete with the two FWHT halves. Use packed scales in every bucket.
+        constexpr bool rotate = Swizzle && Rows < 320;
+        transpose<0, rotate>(sm, v);
         __syncthreads();
         if (kb + 1 < blocks) copy_codes(panel, m, kb + 1, nb);
 #pragma unroll
         for (int h = 0; h < 2; ++h) {
             const int t = lane_thread(), col = t / 8, group = t % 8;
-            const int physical = exl3_core::physical_col<Swizzle>(col);
-            const float* cp = sm + physical * kDqColStride + group * kDqRowGrp;
+            const float* cp = sm + col * kDqColStride + group * kDqRowGrp;
             float x[16];
 #pragma unroll
-            for (int r = 0; r < 16; ++r) x[r] = cp[r];
+            for (int r = 0; r < 16; ++r) x[r] = cp[exl3_core::physical_row<rotate>(col, r)];
 
             dq_bfly<16>(x);
             if (h) c.template step<true>(w, 0, t);
@@ -242,20 +245,37 @@ __device__ __forceinline__ void pipeline_loop(Consumer<Rows, Up>& c, const DqMat
                 if (h) c.template step<true>(w, 16 * stage, t);
             }
             const float sc = __half2float(m.suh[kb * kWidth + 64 * h + col]);
+            __half2 packed[8];
+            if constexpr (Swizzle) {
+                // Aligned 16-half scale row. Round at the same point as
+                // the scalar store, before restoring sums and reusing B.
+                const auto* scale = reinterpret_cast<const __half2*>(m.svh + nb * kWidth + 16 * group);
 #pragma unroll
-            for (int r = 0; r < 16; ++r)
-                x[r] = x[r] * 0.0078125f * sc * __half2float(m.svh[nb * kWidth + 16 * group + r]);
+                for (int p = 0; p < 8; ++p) {
+                    const float2 s = __half22float2(scale[p]);
+                    packed[p] = __floats2half2_rn(x[2 * p] * 0.0078125f * sc * s.x,
+                                                  x[2 * p + 1] * 0.0078125f * sc * s.y);
+                }
+            } else {
+#pragma unroll
+                for (int r = 0; r < 16; ++r)
+                    x[r] = x[r] * 0.0078125f * sc * __half2float(m.svh[nb * kWidth + 16 * group + r]);
+            }
 
             if (!h) {
 #pragma unroll
                 for (int i = 0; i < park; ++i) c.sums[0][i / 4][i % 4] = tail[i * kThreads + threadIdx.x];
             }
             __syncthreads(); // finish reads of transpose or previous A/B before reuse
-            if (!h) transpose<1, Swizzle>(sm, v);
+            if (!h) transpose<1, rotate>(sm, v);
             else c.prefetch(kb * kWidth + kHalf);
 #pragma unroll
-            for (int r = 0; r < 16; ++r)
-                w[pipeline_weight(16 * group + r, col)] = __float2half(x[r]);
+            for (int r = 0; r < 16; ++r) {
+                const int dst = pipeline_weight(16 * group + r, col);
+                if constexpr (Swizzle)
+                    w[dst] = (r & 1) ? __high2half(packed[r / 2]) : __low2half(packed[r / 2]);
+                else w[dst] = __float2half(x[r]);
+            }
             // A0 was committed before the speculative code copy. Let it
             // stay in flight until A1 is needed. The final K has no lookahead.
             if (!h && kb + 1 < blocks) asm volatile("cp.async.wait_group 1;" ::: "memory");

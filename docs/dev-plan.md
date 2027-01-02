@@ -14,11 +14,21 @@
 
 ### 1.1 現行主目標與優先級
 
-本輪主開發方向是 **EXL3 底層架構與專用 CUDA kernel**。目標是短、中、長 prefill 到 decode 都能逐級提升。固定起點為已合併 #173 `d27ec68fd516b7c6b281c4a67664f7eb1f77aa89`。保留 #172 的 B 載入及 activation 計時修正，沿用 #173 的 chunk、路由、分流門檻、預設混合路徑及明確 fallback。§2–§8 的官方原生 BF16／MXFP4、其他格式、模型、API、KIR、精度、Vision、MTP 與驗收要求繼續有效。
+本輪主開發方向是 **EXL3 底層架構與專用 CUDA kernel**。目標是短、中、長 prefill 到 decode 都能逐級提升。本輪起點為已合併 #174 `48c354fa478b91c097f7ac6d52a4f7f9d12bd04f`。保留 #172 的 B 載入及 activation 計時修正，沿用 #173 的 chunk、路由、分流門檻、預設混合路徑及明確 fallback。§2–§8 的官方原生 BF16／MXFP4、其他格式、模型、API、KIR、精度、Vision、MTP 與驗收要求繼續有效。
 
-1. 優先驗證 SM120 Nano uniform EXL3、上下投影 K2=6、768／4096、平方 ReLU。短 prefill、小 expert 與 decode 共用的 mul1 以兩個字取得八個 state。中長 prefill 的 64／128／192／256／320 列 pipeline 只置換 FP32 FWHT transpose 的共享記憶體實體欄。原始 expert 達 2048 列時仍走預設 GEMM，尾段不重新分流。
-2. 先核對實際啟動、逐位輸出、獨立參考相對 L2、哨兵和 321 列自驗與失敗回退。再於 RTX5000 同卡同版、相同資料與設定，用未設 `KESTREL_EXL3_CORE` 的 #173 原路徑分別對照 `short`、`pipeline`、`both`。未知值與不支援配置沿用原路徑。每組用新程序建立圖，合成測試則在同一程序交錯啟動並分開快取自驗。控制組與候選均須暖機，至少七輪交錯取中位數。
+1. 優先驗證 SM120 Nano uniform EXL3、上下投影 K2=6、768／4096、平方 ReLU。短 prefill、小 expert 和原生 v8 decode 分別以兩個字取得八個 state。中長 prefill 的 64／128／192／256／320 列 pipeline 成對載入 scale 並提早打包。原始 expert 達 2048 列時仍走預設 GEMM，尾段不重新分流。
+2. 先核對實際啟動、逐位輸出、獨立參考相對 L2、哨兵和 321 列自驗與失敗回退。再於 RTX5000 同卡同版、相同資料與設定，用未設 `KESTREL_EXL3_CORE` 的同版原路徑分別對照 `short`、`pipeline`、`both`。未知值與不支援配置沿用原路徑。每組用新程序建立圖，合成測試則在同一程序交錯啟動並分開快取自驗。控制組與候選均須暖機，至少七輪交錯取中位數。
 3. 逐級判讀 kernel 資源與耗時、各長度的專家層與整段 prefill、TTFT、decode 及端到端結果，分開記錄單項與組合收益、退步和未命中。依 §7 固定條件並保留現有門檻。索引、bank 覆蓋與合成測試不能證明產品加速。實測前維持候選狀態，沒有 RTX5000 收據不宣稱提升。
+
+**原生 Decode 與 Prefill 候選**
+
+原生 uniform 也有描述表。載入時逐層核對所有 expert 的型別、連續偏移、大小與上下描述。每個 768 × 4096 三位矩陣佔 1,179,648 bytes，向量起點為 2,359,296，四段 FP16 向量後共 2,378,752 bytes。`short`／`both` 在 SM120 且 SM 數大於 64、有限正 clamp 才專用化 v8 rows。up 6 warps、down 4 warps 的切塊與累加次序不變。小卡原有共享記憶體歸約、混合格式與不相容配置維持 v8。無表者保留原分派。
+
+每個模式重開程序。Session 固定 Decode 模式，圖連同已提交的專用投影對數快取。一般 generate 在第一個有命中的生成視窗取樣同步後記一次。診斷用 `KESTREL_EXL3_CORE_TRACE=1` 逐視窗記錄，正式計時關閉。解析格式為 `EXL3 core decode kernel=v8_k6_2word mode=<short|both> kind=<single|verify|window|mtp_submit> run=<direct|capture_launch|replay> pos=<位置> rows=<列數> projection_pairs=<專用上下對數>`。capture_launch 含首次圖提交，replay 每筆對應一次後續成功提交。只計 output_remaining 正值的生成視窗，排除 prompt 最後一抽與逐字診斷。mtp_submit 另計草稿鏈提交。verify 列數不等於接受數，輸出 token 數依 generate 收據核對。舊 short／pipeline 訊息不能證明 Decode。
+
+#174 的欄置換在 512 至 1M 的 70 組均退步，320 列 local_B 曾為 64／72。新候選保留 Windows 每 lane 八個視窗、Consumer 的 MMA 次序及 cp.async 屏障。64 至 256 列以欄 bit 2 切換組內列 bit 3，寫入時同一 lane 的 16 個元素共用調整。原本相隔四欄的寫入相差 544 words，模 32 重疊，調整後相差 ±8 banks。讀取 warp 的四個相鄰欄共用調整。320 列有 80 個常駐累加值，沿用線性轉置。五桶都用八次 half2 讀取 16 個輸出 scale，FP32 乘法結束即按原捨入打包為八對，縮短跨屏障存活時間。維持 98 KiB 上限、321 列自驗與失敗回退。
+
+RTX5000 待驗 `ctest --test-dir build -R '^sm120-exl3-core$' -V`（`kestrel-exl3-strided-gpu-test --core-ab`）。保留 27 組，另於 rows 適用卡加 7 種列數 × uniform／混合。核對實際上下 kernel、資源、動態 v8 逐位對照、CPU FP64 L2、哨兵、圖重播與七輪交錯中位數。離線編譯資源不代表實機速度。
 
 ## 2. 產品邊界
 

@@ -143,6 +143,16 @@ struct Mul1LaneWin {
     }
 };
 
+// KIND 0 is the fixed K2=6 rows variant. Keep the v8 MMA and warp reduction verbatim.
+template<>
+struct Mul1LaneWin<0> : exl3_core::TwoWordWindow {
+    int idx[NW];
+    __device__ __forceinline__ Mul1LaneWin(int lane, int) : exl3_core::TwoWordWindow(lane) {
+        idx[0] = hi;
+        idx[1] = hi ? hi - 1 : 23;
+    }
+};
+
 template<int KIND, bool NARROW>
 __device__ __forceinline__ void band_rows_mul1_dyn(const uint32_t* __restrict__ tiles, int k2, int b0, int b1,
                                                    const ActRef& x, size_t row0, int nc, int n_in, float (*part)[16],
@@ -257,10 +267,14 @@ struct Mul1V8DevArgs {
     int is_down;
 };
 
-template<int NWARP>
+template<int NWARP, bool Fixed = false, bool Down = false>
 __global__ void __launch_bounds__(32 * NWARP, NWARP == 4 ? 8 : (NWARP == 5 ? 6 : 4)) exl3_mul1_rows_v8_dev_kernel(
     Mul1V8DevArgs a) {
     __shared__ float part[NWARP][8][16];
+    if constexpr (Fixed) {
+        a.n_in = Down ? 4096 : 768;
+        a.n_out = Down ? 768 : 4096;
+    }
     const int band = (int) blockIdx.x, kt_n = a.n_in / 16;
     pdl_launch_dependents();
     const int ng0 = *a.n_groups;
@@ -269,9 +283,8 @@ __global__ void __launch_bounds__(32 * NWARP, NWARP == 4 ? 8 : (NWARP == 5 ? 6 :
         if (e0 < a.grp_start[blockIdx.y + 1]) {
             const int ex0 = a.ent_expert_ids[a.ent_dst[e0]];
             if (ex0 >= 0) {
-                const Exl3GatelessDesc& d0 = a.descs[ex0];
-                const int k2_0 = a.is_down ? (int) d0.down_k2 : (int) d0.up_k2;
-                const size_t moff0 = a.is_down ? (size_t) d0.down_off : (size_t) 0;
+                const int k2_0 = Fixed ? 6 : (a.is_down ? a.descs[ex0].down_k2 : a.descs[ex0].up_k2);
+                const size_t moff0 = Fixed ? (Down ? exl3_core::matrix_bytes : 0) : (a.is_down ? a.descs[ex0].down_off : 0);
                 const char* t0 = (const char*) (a.grp_ptr[blockIdx.y] + moff0) +
                                  (size_t) band * (size_t) kt_n * (size_t) (4 * k2_0) * sizeof(uint32_t);
                 for (int o = 128 * threadIdx.x; o < kt_n * (4 * k2_0) * 4; o += 128 * blockDim.x)
@@ -286,12 +299,16 @@ __global__ void __launch_bounds__(32 * NWARP, NWARP == 4 ? 8 : (NWARP == 5 ? 6 :
         if (e0 >= e1) continue;
         const int ex = a.ent_expert_ids[a.ent_dst[e0]];
         if (ex < 0) continue;
-        const Exl3GatelessDesc& d = a.descs[ex];
-        const int k2 = a.is_down ? (int) d.down_k2 : (int) d.up_k2;
-        const size_t moff = a.is_down ? (size_t) d.down_off : (size_t) 0;
+        const int k2 = Fixed ? 6 : (a.is_down ? a.descs[ex].down_k2 : a.descs[ex].up_k2);
+        const size_t moff = Fixed ? (Down ? exl3_core::matrix_bytes : 0) : (a.is_down ? a.descs[ex].down_off : 0);
         const uint32_t* tiles = (const uint32_t*) (a.grp_ptr[g] + moff) + (size_t) band * (size_t) kt_n * (size_t) (4 * k2);
         const bool more_groups = g + (int) gridDim.y < ng;
-        if (k2 <= 4) {
+        if constexpr (Fixed) {
+            for (int e = e0; e < e1; e += 8)
+                band_entries_mul1_dyn<0, NWARP>(tiles, 6, a.x, (size_t) e, min(8, e1 - e), a.n_in,
+                                                a.out + (size_t) e * a.n_out, a.n_out, band, part,
+                                                e + 8 < e1 || more_groups);
+        } else if (k2 <= 4) {
             for (int e = e0; e < e1; e += 8)
                 band_entries_mul1_dyn<1, NWARP>(tiles, k2, a.x, (size_t) e, min(8, e1 - e), a.n_in,
                                                 a.out + (size_t) e * a.n_out, a.n_out, band, part,

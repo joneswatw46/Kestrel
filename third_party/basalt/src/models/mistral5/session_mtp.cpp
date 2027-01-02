@@ -357,9 +357,13 @@ model::Result Session::draft_begin(int32_t anchor, int64_t pos, int n) {
     const uint64_t key = draft_graph_key(keys, n, m_.experts()->draft_ram_step0(), m_.experts()->off_card());
     try {
         const bk::PdlScope pdl(true, true);
+        decode_pairs_ = 0;
+        decode_run_ = "direct";
         auto it = ds_.graphs.find(key);
         if (it != ds_.graphs.end()) {
             if (!it->second.launch(stream_, err)) return {model::Status::Error, "mistral5: the drafter: " + err};
+            decode_pairs_ = it->second.decode_pairs;
+            decode_run_ = "replay";
         } else if (ds_.direct.insert(key).second || ds_nocapture_.count(key) != 0) {
             draft_chain(n, keys);
         } else {
@@ -371,12 +375,15 @@ model::Result Session::draft_begin(int32_t anchor, int64_t pos, int n) {
                 evict_graphs(keys);
             }
             core::CapturedGraph gr;
-            const core::CaptureRun ran = core::capture_or_direct(gr, stream_, [&] { draft_chain(n, keys); },
+            const core::CaptureRun ran = core::capture_or_direct(gr, stream_, [&] { decode_pairs_ = 0; draft_chain(n, keys); },
                                                                  [&](std::string& e) { return core::capture_dropped(stream_, e); }, err);
             if (ran == core::CaptureRun::Failed) return {model::Status::Error, "mistral5: the drafter: " + err};
-            if (ran == core::CaptureRun::Captured) ds_.graphs.emplace(key, std::move(gr));
-            else ds_nocapture_.insert(key);
+            if (ran == core::CaptureRun::Captured) {
+                ds_.graphs.try_emplace(key, std::move(gr), decode_pairs_);
+                decode_run_ = "capture_launch";
+            } else ds_nocapture_.insert(key);
         }
+        if (decode_trace_) report_decode("mtp_submit", pos, n);
     } catch (const std::exception& e) {
         return {model::Status::Error, std::string("mistral5: the drafter: ") + e.what()};
     }

@@ -4,6 +4,8 @@
 #include <bitset>
 #include <cstdio>
 #include <random>
+#include <limits>
+#include <vector>
 #include <stdexcept>
 
 namespace core = basalt::kernels::exl3_core;
@@ -62,10 +64,8 @@ static void transpose() {
                     const int k = op / 4, j = op / 2 % 2, i = op % 2;
                     const int col = 16 * k + 8 * j + 2 * (t & 3) + i;
                     const int group = t / 64, r = t / 4 % 16;
-                    const int wc = core::physical_col<Swizzle>(col);
-                    const int rc = core::physical_col<Swizzle>(t / 8);
-                    const int a = wc * 136 + 17 * group + r;
-                    const int b = rc * 136 + 17 * (t % 8) + op;
+                    const int a = col * 136 + 17 * group + core::physical_row<Swizzle>(2 * (t & 3), r);
+                    const int b = (t / 8) * 136 + 17 * (t % 8) + core::physical_row<Swizzle>(t / 8, op);
                     require(!writes.at(a) && !reads.at(b), "transpose alias");
                     // Independent logical [K][N] identities, including the source half.
                     writes[a] = 1 + ((4 * half + k) * 16 + j * 8 + lane % 4 * 2 + i) * 128 + group * 16 + r;
@@ -109,7 +109,52 @@ static void modes() {
                             }
 }
 
+static void decode() {
+    struct Layer {
+        int gu_type = 166, d_type = 166;
+        size_t blob_bytes = 2378752;
+        std::vector<int> expert_gu_type{166, 166}, expert_up_type{166, 166}, expert_d_type{166, 166};
+        std::vector<size_t> expert_off{0, 2378752}, expert_bytes{2378752, 2378752};
+    };
+    struct Desc { int up_k2 = 6, down_k2 = 6, down_off = 1179648, vec_off = 2359296; };
+    const Layer good;
+    const std::vector<Desc> table(2);
+    require(core::decode_layout(good, table, 2), "native gateless layout");
+    require(!core::decode_layout(good, table, 0) && !core::decode_layout(good, table, 1), "table size");
+    for (auto field : {&Desc::up_k2, &Desc::down_k2, &Desc::down_off, &Desc::vec_off}) {
+        auto bad = table;
+        ++(bad.back().*field);
+        require(!core::decode_layout(good, bad, 2), "late descriptor mismatch");
+    }
+    for (auto field : {&Layer::expert_gu_type, &Layer::expert_up_type, &Layer::expert_d_type}) {
+        auto bad = good;
+        (bad.*field).back() = 164;
+        require(!core::decode_layout(bad, table, 2), "mixed layer");
+        (bad.*field).clear();
+        require(!core::decode_layout(bad, table, 2), "missing metadata");
+    }
+    for (auto field : {&Layer::expert_off, &Layer::expert_bytes}) {
+        auto bad = good;
+        ++(bad.*field).back();
+        require(!core::decode_layout(bad, table, 2), "stride or blob mismatch");
+        (bad.*field).clear();
+        require(!core::decode_layout(bad, table, 2), "missing offsets or sizes");
+    }
+    for (const char* s : std::array<const char*, 5>{nullptr, "short", "pipeline", "both", "unknown"})
+        for (int sms : {0, 64, 65, 96})
+            for (bool uniform : {true, false})
+                for (float cap : {0.f, 16.f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()}) {
+                    const bool expected = s && (!std::strcmp(s, "short") || !std::strcmp(s, "both")) &&
+                                          uniform && sms > 64 && cap == 16;
+                    require(core::decode(core::parse(s), 120, sms, uniform, 768, 4096, cap) == expected, "decode gate");
+                }
+    const auto mode = core::parse("both");
+    require(!core::decode(mode, 121, 96, true, 768, 4096, 16) &&
+            !core::decode(mode, 120, 96, true, 768, 2048, 16), "decode fallback");
+}
+
 int main() {
+    decode();
     modes();
     windows();
     transpose<false>();

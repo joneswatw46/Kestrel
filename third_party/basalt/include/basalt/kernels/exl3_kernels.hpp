@@ -12,6 +12,7 @@
 #pragma once
 
 #include "basalt/kernels/iq_kernels.hpp"
+#include "basalt/kernels/exl3_core.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -114,6 +115,13 @@ void exl3_expert_grouped_gateless_v8_dev(int64_t n_in, int64_t n_out, const Exl3
                                          const int32_t* ent_tok, int64_t cap_groups, int64_t cap_entries, const float* x,
                                          void* scratch, float* out, void* stream, int64_t grid_groups = 0,
                                          float relu2_cap = 0.f);
+/// Session overload returns true only after both specialized rows launches.
+bool exl3_expert_grouped_gateless_v8_dev(int64_t n_in, int64_t n_out, const Exl3GatelessDesc* expert_descs,
+                                         const int32_t* ent_expert_ids, const unsigned long long* grp_ptr,
+                                         const int32_t* grp_start, const int32_t* n_groups, const int32_t* ent_dst,
+                                         const int32_t* ent_tok, int64_t cap_groups, int64_t cap_entries, const float* x,
+                                         void* scratch, float* out, void* stream, int64_t grid_groups,
+                                         float relu2_cap, exl3_core::Mode mode, bool uniform);
 /// full_wave allows a uniform prompt projection to use all eight matrix
 /// descriptors. Mixed-rate and legacy callers retain four matrices per launch.
 void exl3_dequant_mat_f16_multi(int type, int64_t n_in, int64_t n_out, size_t mat_off, size_t suh_off, size_t svh_off,
